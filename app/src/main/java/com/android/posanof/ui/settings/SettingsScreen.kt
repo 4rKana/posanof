@@ -49,6 +49,7 @@ fun SettingsScreen(
 ) {
     val storeName by settingsManager.storeName.collectAsState()
     val taxEnabled by settingsManager.taxEnabled.collectAsState()
+    val taxPercent by settingsManager.taxPercent.collectAsState()
     val defaultDiscountPercent by settingsManager.defaultDiscountPercent.collectAsState()
     val defaultMinStock by settingsManager.defaultMinStock.collectAsState()
     val cashierName by settingsManager.cashierName.collectAsState()
@@ -61,6 +62,7 @@ fun SettingsScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var showStoreNameDialog by remember { mutableStateOf(false) }
+    var showTaxPercentDialog by remember { mutableStateOf(false) }
     var showDiscountDialog by remember { mutableStateOf(false) }
     var showMinStockDialog by remember { mutableStateOf(false) }
     var showCashierNameDialog by remember { mutableStateOf(false) }
@@ -168,6 +170,12 @@ fun SettingsScreen(
             title = "Pajak (PPN)",
             checked = taxEnabled,
             onCheckedChange = { settingsManager.updateTaxEnabled(it) }
+        )
+        HorizontalDivider(color = PosBorder)
+        SettingItem(
+            title = "Tarif PPN",
+            value = SettingsManager.formatPercent(taxPercent),
+            onClick = { showTaxPercentDialog = true }
         )
         HorizontalDivider(color = PosBorder)
         SettingItem(
@@ -339,15 +347,38 @@ fun SettingsScreen(
         )
     }
     
+    if (showTaxPercentDialog) {
+        InputDialog(
+            title = "Tarif PPN (%)",
+            initialValue = SettingsManager.formatPercent(taxPercent).removeSuffix("%"),
+            keyboardType = KeyboardType.Decimal,
+            onDismiss = { showTaxPercentDialog = false },
+            onConfirm = { input ->
+                val parsed = input.trim().replace(',', '.').toDoubleOrNull()
+                if (parsed != null && parsed in 0.0..100.0) {
+                    settingsManager.updateTaxPercent(parsed)
+                    showTaxPercentDialog = false
+                } else {
+                    Toast.makeText(context, "Masukkan tarif PPN antara 0 - 100%", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
     if (showDiscountDialog) {
         InputDialog(
             title = "Diskon Default (%)",
             initialValue = defaultDiscountPercent.toString(),
             keyboardType = KeyboardType.Number,
             onDismiss = { showDiscountDialog = false },
-            onConfirm = { 
-                it.toIntOrNull()?.let { value -> settingsManager.updateDefaultDiscountPercent(value) }
-                showDiscountDialog = false
+            onConfirm = { input ->
+                val parsed = input.trim().toIntOrNull()
+                if (parsed != null && parsed in 0..100) {
+                    settingsManager.updateDefaultDiscountPercent(parsed)
+                    showDiscountDialog = false
+                } else {
+                    Toast.makeText(context, "Masukkan diskon antara 0 - 100%", Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }

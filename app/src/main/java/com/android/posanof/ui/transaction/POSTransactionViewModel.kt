@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
 
 /**
  * Item keranjang belanja berisi produk dan kuantitasnya.
@@ -49,6 +50,58 @@ sealed interface CheckoutResult {
 }
 
 /**
+ * Hasil kalkulasi harga transaksi: subtotal, diskon, PPN, dan total akhir.
+ */
+data class TransactionPriceSummary(
+    val subtotal: Double = 0.0,
+    val discountPercent: Int = 0,
+    val discountAmount: Double = 0.0,
+    val taxEnabled: Boolean = false,
+    val taxPercent: Double = SettingsManager.DEFAULT_TAX_PERCENT,
+    val taxAmount: Double = 0.0,
+    val totalAmount: Double = 0.0
+)
+
+/**
+ * Kalkulator murni untuk menghitung diskon dan PPN secara konsisten.
+ * Rumus:
+ * - Diskon = round(Subtotal * discountPercent / 100)
+ * - PPN = round((Subtotal - Diskon) * taxPercent / 100) jika aktif, selain itu 0
+ * - Total = (Subtotal - Diskon) + PPN
+ */
+object TransactionPriceCalculator {
+    fun calculate(
+        subtotal: Double,
+        discountPercent: Int,
+        taxEnabled: Boolean,
+        taxPercent: Double
+    ): TransactionPriceSummary {
+        val safeSubtotal = subtotal.coerceAtLeast(0.0)
+        val safeDiscountPercent = discountPercent.coerceIn(0, 100)
+        val safeTaxPercent = taxPercent.coerceIn(0.0, 100.0)
+
+        val discountAmount = (safeSubtotal * safeDiscountPercent / 100.0).roundToLong().toDouble()
+        val afterDiscount = (safeSubtotal - discountAmount).coerceAtLeast(0.0)
+        val taxAmount = if (taxEnabled) {
+            (afterDiscount * safeTaxPercent / 100.0).roundToLong().toDouble()
+        } else {
+            0.0
+        }
+        val totalAmount = afterDiscount + taxAmount
+
+        return TransactionPriceSummary(
+            subtotal = safeSubtotal,
+            discountPercent = safeDiscountPercent,
+            discountAmount = discountAmount,
+            taxEnabled = taxEnabled,
+            taxPercent = safeTaxPercent,
+            taxAmount = taxAmount,
+            totalAmount = totalAmount
+        )
+    }
+}
+
+/**
  * ViewModel untuk mengelola alur Transaksi Penjualan (POS)
  * Sesuai dengan spesifikasi MVVM + Offline-First Architecture pada PROJECT_CONTEXT.md.
  */
@@ -61,26 +114,68 @@ class POSTransactionViewModel(
     private val _cartItems = MutableStateFlow<List<CartItem>>(emptyList())
     val cartItems: StateFlow<List<CartItem>> = _cartItems.asStateFlow()
 
-    val subtotal = _cartItems.map { list -> list.sumOf { it.subTotal } }.stateIn(viewModelScope, SharingStarted.Lazily, 0.0)
+    // Override diskon khusus untuk transaksi aktif (null = pakai diskon default dari Pengaturan)
+    private val _customDiscountPercent = MutableStateFlow<Int?>(null)
 
-    val discountAmount = combine(subtotal, settingsManager.defaultDiscountPercent) { sub, percent ->
-        sub * percent / 100.0
-    }.stateIn(viewModelScope, SharingStarted.Lazily, 0.0)
+    val isCustomDiscountActive: StateFlow<Boolean> = _customDiscountPercent
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val taxAmount = combine(subtotal, discountAmount, settingsManager.taxEnabled) { sub, disc, taxEnabled ->
-        if (taxEnabled) (sub - disc) * 0.11 else 0.0
-    }.stateIn(viewModelScope, SharingStarted.Lazily, 0.0)
+    val discountPercent: StateFlow<Int> = combine(
+        settingsManager.defaultDiscountPercent,
+        _customDiscountPercent
+    ) { defaultPercent, customPercent ->
+        (customPercent ?: defaultPercent).coerceIn(0, 100)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, settingsManager.defaultDiscountPercent.value.coerceIn(0, 100))
 
-    val totalAmount = combine(subtotal, discountAmount, taxAmount) { sub, disc, tax ->
-        sub - disc + tax
-    }.stateIn(viewModelScope, SharingStarted.Lazily, 0.0)
+    val taxEnabled: StateFlow<Boolean> = settingsManager.taxEnabled
+    val taxPercent: StateFlow<Double> = settingsManager.taxPercent
+
+    val subtotal: StateFlow<Double> = _cartItems
+        .map { list -> list.sumOf { it.subTotal } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
+
+    val priceSummary: StateFlow<TransactionPriceSummary> = combine(
+        subtotal,
+        discountPercent,
+        taxEnabled,
+        taxPercent
+    ) { sub, discPct, isTaxOn, taxPct ->
+        TransactionPriceCalculator.calculate(
+            subtotal = sub,
+            discountPercent = discPct,
+            taxEnabled = isTaxOn,
+            taxPercent = taxPct
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        TransactionPriceCalculator.calculate(
+            subtotal = 0.0,
+            discountPercent = settingsManager.defaultDiscountPercent.value,
+            taxEnabled = settingsManager.taxEnabled.value,
+            taxPercent = settingsManager.taxPercent.value
+        )
+    )
+
+    val discountAmount: StateFlow<Double> = priceSummary
+        .map { it.discountAmount }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
+
+    val taxAmount: StateFlow<Double> = priceSummary
+        .map { it.taxAmount }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
+
+    val totalAmount: StateFlow<Double> = priceSummary
+        .map { it.totalAmount }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
 
     private val _cashAmount = MutableStateFlow(0.0)
     val cashAmount: StateFlow<Double> = _cashAmount.asStateFlow()
 
-    val changeAmount = combine(totalAmount, cashAmount) { total, cash ->
+    val changeAmount: StateFlow<Double> = combine(totalAmount, cashAmount) { total, cash ->
         if (cash >= total) cash - total else 0.0
-    }.stateIn(viewModelScope, SharingStarted.Lazily, 0.0)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
 
     // --- StateFlow Pembayaran & Pelanggan ---
     private val _selectedPaymentMethod = MutableStateFlow(PaymentMethod.TUNAI)
@@ -171,15 +266,24 @@ class POSTransactionViewModel(
     }
 
     /**
-     * Mengosongkan seluruh keranjang belanja.
+     * Mengosongkan seluruh keranjang belanja dan mengembalikan diskon ke default pengaturan.
      */
     fun clearCart() {
         _cartItems.value = emptyList()
+        _customDiscountPercent.value = null
     }
 
     // =========================================================================
     // PEMBAYARAN & KALKULASI UANG
     // =========================================================================
+
+    fun updateTransactionDiscountPercent(percent: Int) {
+        _customDiscountPercent.value = percent.coerceIn(0, 100)
+    }
+
+    fun resetTransactionDiscount() {
+        _customDiscountPercent.value = null
+    }
 
     fun updateCashAmount(amount: Double) {
         _cashAmount.value = amount
@@ -215,14 +319,20 @@ class POSTransactionViewModel(
             return
         }
 
-        val total = totalAmount.value
+        val currentSummary = TransactionPriceCalculator.calculate(
+            subtotal = cart.sumOf { it.subTotal },
+            discountPercent = discountPercent.value,
+            taxEnabled = settingsManager.taxEnabled.value,
+            taxPercent = settingsManager.taxPercent.value
+        )
+        val total = currentSummary.totalAmount
         val paymentMethod = _selectedPaymentMethod.value
 
         // Validasi Pembayaran
         if (paymentMethod == PaymentMethod.TUNAI) {
             val cash = _cashAmount.value
             if (cash < total) {
-                _checkoutResult.value = CheckoutResult.Error("Uang tunai tidak mencukupi (Kurang RP ${total - cash}).")
+                _checkoutResult.value = CheckoutResult.Error("Uang tunai tidak mencukupi (Kurang Rp ${(total - cash).toLong()}).")
                 return
             }
         } else if (paymentMethod == PaymentMethod.KASBON) {

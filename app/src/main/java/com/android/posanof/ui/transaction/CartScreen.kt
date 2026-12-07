@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -98,7 +99,11 @@ fun CartRoute(
 
     val items by viewModel.cartItems.collectAsState()
     val subtotal by viewModel.subtotal.collectAsState()
+    val discountPercent by viewModel.discountPercent.collectAsState()
     val discountAmount by viewModel.discountAmount.collectAsState()
+    val isCustomDiscount by viewModel.isCustomDiscountActive.collectAsState()
+    val taxEnabled by viewModel.taxEnabled.collectAsState()
+    val taxPercent by viewModel.taxPercent.collectAsState()
     val taxAmount by viewModel.taxAmount.collectAsState()
     val total by viewModel.totalAmount.collectAsState()
     val cashAmount by viewModel.cashAmount.collectAsState()
@@ -110,6 +115,12 @@ fun CartRoute(
 
     // Setelah checkout sukses, ViewModel mengosongkan keranjang, uang, dan data pelanggan.
     // Jadi datanya dicatat dulu sesaat sebelum checkout untuk layar sukses dan struk.
+    var snapSubtotal by rememberSaveable { mutableStateOf(0.0) }
+    var snapDiscountPercent by rememberSaveable { mutableStateOf(0) }
+    var snapDiscount by rememberSaveable { mutableStateOf(0.0) }
+    var snapTaxEnabled by rememberSaveable { mutableStateOf(false) }
+    var snapTaxPercent by rememberSaveable { mutableStateOf(SettingsManager.DEFAULT_TAX_PERCENT) }
+    var snapTax by rememberSaveable { mutableStateOf(0.0) }
     var snapTotal by rememberSaveable { mutableStateOf(0.0) }
     var snapCash by rememberSaveable { mutableStateOf(0.0) }
     var snapMethod by rememberSaveable { mutableStateOf("TUNAI") }
@@ -131,6 +142,13 @@ fun CartRoute(
         val rows = mutableListOf<Pair<String, String>>()
         rows.add("No. Transaksi" to "#" + result.transactionId.toString().padStart(4, '0'))
         rows.add("Tanggal" to formatReceiptDate(snapTime))
+        rows.add("Subtotal" to snapSubtotal.toLong().toRupiah())
+        if (snapDiscount > 0.0) {
+            rows.add("Diskon ($snapDiscountPercent%)" to "-${snapDiscount.toLong().toRupiah()}")
+        }
+        if (snapTaxEnabled && snapTax > 0.0) {
+            rows.add("PPN (${SettingsManager.formatPercent(snapTaxPercent)})" to snapTax.toLong().toRupiah())
+        }
         when (snapMethod) {
             "TUNAI" -> {
                 rows.add("Metode" to "Tunai")
@@ -218,7 +236,11 @@ fun CartRoute(
         CartScreen(
             items = items,
             subtotal = subtotal,
+            discountPercent = discountPercent,
             discountAmount = discountAmount,
+            isCustomDiscount = isCustomDiscount,
+            taxEnabled = taxEnabled,
+            taxPercent = taxPercent,
             taxAmount = taxAmount,
             total = total,
             cashAmount = cashAmount,
@@ -234,7 +256,15 @@ fun CartRoute(
             onMethodChange = viewModel::updatePaymentMethod,
             onCashChange = viewModel::updateCashAmount,
             onCustomerChange = viewModel::updateCustomerInfo,
+            onDiscountPercentChange = viewModel::updateTransactionDiscountPercent,
+            onResetDiscount = viewModel::resetTransactionDiscount,
             onCheckout = {
+                snapSubtotal = subtotal
+                snapDiscountPercent = discountPercent
+                snapDiscount = discountAmount
+                snapTaxEnabled = taxEnabled
+                snapTaxPercent = taxPercent
+                snapTax = taxAmount
                 snapTotal = total
                 snapCash = cashAmount
                 snapMethod = method.name
@@ -268,7 +298,11 @@ private fun formatReceiptDate(millis: Long): String =
 fun CartScreen(
     items: List<CartItem>,
     subtotal: Double,
+    discountPercent: Int,
     discountAmount: Double,
+    isCustomDiscount: Boolean,
+    taxEnabled: Boolean,
+    taxPercent: Double,
     taxAmount: Double,
     total: Double,
     cashAmount: Double,
@@ -284,9 +318,13 @@ fun CartScreen(
     onMethodChange: (PaymentMethod) -> Unit,
     onCashChange: (Double) -> Unit,
     onCustomerChange: (name: String, phone: String) -> Unit,
+    onDiscountPercentChange: (Int) -> Unit = {},
+    onResetDiscount: () -> Unit = {},
     onCheckout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var showDiscountDialog by remember { mutableStateOf(false) }
     val totalLong = total.toLong()
     val segmentIndex = when (method) {
         PaymentMethod.TUNAI -> 0
@@ -358,15 +396,16 @@ fun CartScreen(
                             }
                         }
 
-                        PosCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                SummaryRow("Subtotal", subtotal.toLong().toRupiah())
-                                SummaryRow("Diskon", discountAmount.toLong().toRupiah())
-                                SummaryRow("Pajak", taxAmount.toLong().toRupiah())
-                                HorizontalDivider(color = PosBorder, modifier = Modifier.padding(vertical = 4.dp))
-                                SummaryRow("Total", totalLong.toRupiah(), bold = true)
-                            }
-                        }
+                        PaymentSummaryCard(
+                            subtotal = subtotal,
+                            discountPercent = discountPercent,
+                            discountAmount = discountAmount,
+                            taxEnabled = taxEnabled,
+                            taxPercent = taxPercent,
+                            taxAmount = taxAmount,
+                            totalLong = totalLong,
+                            onEditDiscount = { showDiscountDialog = true }
+                        )
 
                         PosSegmented(listOf("Tunai", "QRIS", "Kasbon"), segmentIndex, onSegmentSelect)
 
@@ -421,15 +460,16 @@ fun CartScreen(
 
                     PaymentMethod.QRIS -> {
                         // ---------- QRIS ----------
-                        PosCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                SummaryRow("Subtotal", subtotal.toLong().toRupiah())
-                                SummaryRow("Diskon", discountAmount.toLong().toRupiah())
-                                SummaryRow("Pajak", taxAmount.toLong().toRupiah())
-                                HorizontalDivider(color = PosBorder, modifier = Modifier.padding(vertical = 4.dp))
-                                SummaryRow("Total", totalLong.toRupiah(), bold = true)
-                            }
-                        }
+                        PaymentSummaryCard(
+                            subtotal = subtotal,
+                            discountPercent = discountPercent,
+                            discountAmount = discountAmount,
+                            taxEnabled = taxEnabled,
+                            taxPercent = taxPercent,
+                            taxAmount = taxAmount,
+                            totalLong = totalLong,
+                            onEditDiscount = { showDiscountDialog = true }
+                        )
 
                         PosSegmented(listOf("Tunai", "QRIS", "Kasbon"), segmentIndex, onSegmentSelect)
 
@@ -507,19 +547,18 @@ fun CartScreen(
 
                     PaymentMethod.KASBON -> {
                         // ---------- Kasbon (layar 4) ----------
-                        PosCard(Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        "${items.size} produk · ${items.sumOf { it.quantity }} item",
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text("Total belanja", fontSize = 11.sp, color = PosMuted)
-                                }
-                                Text(totalLong.toRupiah(), fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                            }
-                        }
+                        PaymentSummaryCard(
+                            subtotal = subtotal,
+                            discountPercent = discountPercent,
+                            discountAmount = discountAmount,
+                            taxEnabled = taxEnabled,
+                            taxPercent = taxPercent,
+                            taxAmount = taxAmount,
+                            totalLong = totalLong,
+                            headerTitle = "${items.size} produk · ${items.sumOf { it.quantity }} item",
+                            headerSubtitle = "Rincian tagihan",
+                            onEditDiscount = { showDiscountDialog = true }
+                        )
 
                         PosSegmented(listOf("Tunai", "QRIS", "Kasbon"), segmentIndex, onSegmentSelect)
 
@@ -570,6 +609,124 @@ fun CartScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showDiscountDialog) {
+        var inputText by remember(discountPercent) { mutableStateOf(discountPercent.toString()) }
+        AlertDialog(
+            onDismissRequest = { showDiscountDialog = false },
+            title = { Text("Diskon Transaksi (%)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PosTextField(
+                        label = "Persentase diskon (0 - 100)",
+                        value = inputText,
+                        onValueChange = { inputText = it.filter(Char::isDigit).take(3) },
+                        placeholder = "0",
+                        keyboardType = KeyboardType.Number
+                    )
+                    if (isCustomDiscount) {
+                        TextButton(
+                            onClick = {
+                                onResetDiscount()
+                                showDiscountDialog = false
+                            },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Gunakan diskon default", color = PosPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val parsed = inputText.toIntOrNull()
+                        if (parsed != null && parsed in 0..100) {
+                            onDiscountPercentChange(parsed)
+                            showDiscountDialog = false
+                        } else {
+                            Toast.makeText(context, "Masukkan diskon antara 0 - 100%", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Terapkan", color = PosPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscountDialog = false }) {
+                    Text("Batal", color = PosMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PaymentSummaryCard(
+    subtotal: Double,
+    discountPercent: Int,
+    discountAmount: Double,
+    taxEnabled: Boolean,
+    taxPercent: Double,
+    taxAmount: Double,
+    totalLong: Long,
+    onEditDiscount: () -> Unit,
+    headerTitle: String? = null,
+    headerSubtitle: String? = null
+) {
+    val discountLabel = if (discountPercent > 0) "Diskon ($discountPercent%)" else "Diskon"
+    val discountText = if (discountAmount > 0.0) {
+        "-${discountAmount.toLong().toRupiah()}"
+    } else {
+        0L.toRupiah()
+    }
+    val taxLabel = if (taxEnabled) {
+        "PPN (${SettingsManager.formatPercent(taxPercent)})"
+    } else {
+        "PPN (Nonaktif)"
+    }
+
+    PosCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (headerTitle != null) {
+                Text(headerTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = PosInk)
+                if (headerSubtitle != null) {
+                    Text(headerSubtitle, fontSize = 11.sp, color = PosMuted)
+                }
+                HorizontalDivider(color = PosBorder, modifier = Modifier.padding(vertical = 2.dp))
+            }
+            SummaryRow("Subtotal", subtotal.toLong().toRupiah())
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(discountLabel, fontSize = 12.sp, color = PosMuted)
+                    Text(
+                        text = "Ubah",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PosPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(PosSoft)
+                            .clickable(onClick = onEditDiscount)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    discountText,
+                    fontSize = 12.sp,
+                    fontWeight = if (discountAmount > 0.0) FontWeight.Medium else FontWeight.Normal,
+                    color = if (discountAmount > 0.0) PosPrimary else PosInk
+                )
+            }
+            SummaryRow(taxLabel, taxAmount.toLong().toRupiah())
+            HorizontalDivider(color = PosBorder, modifier = Modifier.padding(vertical = 4.dp))
+            SummaryRow("Total", totalLong.toRupiah(), bold = true)
         }
     }
 }
@@ -710,7 +867,13 @@ private fun CartScreenPreview() {
         CartItem(ProductEntity(id = 2, name = "Mie Instan Goreng", price = 3_500.0, stock = 120), 5),
         CartItem(ProductEntity(id = 3, name = "Kopi Sachet", price = 2_000.0, stock = 6), 3)
     )
-    val total = items.sumOf { it.subTotal }
+    val subtotal = items.sumOf { it.subTotal }
+    val previewSummary = TransactionPriceCalculator.calculate(
+        subtotal = subtotal,
+        discountPercent = 10,
+        taxEnabled = true,
+        taxPercent = SettingsManager.DEFAULT_TAX_PERCENT
+    )
     var method by remember { mutableStateOf(PaymentMethod.TUNAI) }
     var cash by remember { mutableStateOf(50_000.0) }
     var name by remember { mutableStateOf("") }
@@ -718,12 +881,16 @@ private fun CartScreenPreview() {
 
     CartScreen(
         items = items,
-        subtotal = total,
-        discountAmount = 0.0,
-        taxAmount = 0.0,
-        total = total,
+        subtotal = previewSummary.subtotal,
+        discountPercent = previewSummary.discountPercent,
+        discountAmount = previewSummary.discountAmount,
+        isCustomDiscount = false,
+        taxEnabled = previewSummary.taxEnabled,
+        taxPercent = previewSummary.taxPercent,
+        taxAmount = previewSummary.taxAmount,
+        total = previewSummary.totalAmount,
         cashAmount = cash,
-        changeAmount = if (cash >= total) cash - total else 0.0,
+        changeAmount = if (cash >= previewSummary.totalAmount) cash - previewSummary.totalAmount else 0.0,
         method = method,
         customerName = name,
         customerPhone = phone,
