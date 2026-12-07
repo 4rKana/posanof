@@ -17,6 +17,11 @@ class SettingsManager(context: Context) {
     private val _taxEnabled = MutableStateFlow(prefs.getBoolean("taxEnabled", false))
     val taxEnabled: StateFlow<Boolean> = _taxEnabled.asStateFlow()
 
+    private val _taxPercent = MutableStateFlow(
+        prefs.getFloat("taxPercent", DEFAULT_TAX_PERCENT.toFloat()).toDouble().coerceIn(0.0, 100.0)
+    )
+    val taxPercent: StateFlow<Double> = _taxPercent.asStateFlow()
+
     private val _defaultDiscountPercent = MutableStateFlow(prefs.getInt("defaultDiscountPercent", 0))
     val defaultDiscountPercent: StateFlow<Int> = _defaultDiscountPercent.asStateFlow()
 
@@ -54,6 +59,12 @@ class SettingsManager(context: Context) {
     fun updateTaxEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("taxEnabled", enabled).apply()
         _taxEnabled.value = enabled
+    }
+
+    fun updateTaxPercent(percent: Double) {
+        val validPercent = percent.coerceIn(0.0, 100.0)
+        prefs.edit().putFloat("taxPercent", validPercent.toFloat()).apply()
+        _taxPercent.value = validPercent
     }
 
     fun updateDefaultDiscountPercent(percent: Int) {
@@ -117,6 +128,17 @@ class SettingsManager(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_TAX_PERCENT = 11.0
+
+        fun formatPercent(value: Double): String {
+            val rounded = kotlin.math.round(value * 100.0) / 100.0
+            return if (rounded % 1.0 == 0.0) {
+                "${rounded.toInt()}%"
+            } else {
+                "${rounded.toBigDecimal().stripTrailingZeros().toPlainString()}%"
+            }
+        }
+
         @Volatile
         private var INSTANCE: SettingsManager? = null
 
