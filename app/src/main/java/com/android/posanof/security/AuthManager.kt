@@ -1,4 +1,3 @@
-
 package com.android.posanof.security
 
 import android.content.Context
@@ -8,8 +7,9 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 /**
- * Manager autentikasi Admin Posanof.
- * PIN Admin wajib tepat 6 digit angka.
+ * Manager untuk keamanan dan autentikasi berbasis EncryptedSharedPreferences.
+ * Secara default, aplikasi berada dalam 'Mode Kasir' tanpa login.
+ * Memerlukan verifikasi PIN saat mengakses menu Admin / Master Data.
  */
 @Suppress("DEPRECATION")
 class AuthManager private constructor(context: Context) {
@@ -18,120 +18,112 @@ class AuthManager private constructor(context: Context) {
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
         .build()
 
-    private val sharedPreferences: SharedPreferences =
-        EncryptedSharedPreferences.create(
-            context.applicationContext,
-            PREFS_FILENAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    private val sharedPreferences: SharedPreferences = EncryptedSharedPreferences.create(
+        context.applicationContext,
+        PREFS_FILENAME,
+        masterKey,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
 
     @Volatile
     private var isAdminAuthenticated: Boolean = false
 
     /**
-     * Mengecek apakah PIN Admin sudah dibuat.
-     * PIN lama yang bukan 6 digit dianggap tidak valid.
+     * Mengecek apakah PIN Admin sudah pernah dibuat/diatur sebelumnya.
      */
     fun isPinSet(): Boolean {
         val storedPin = sharedPreferences.getString(KEY_ADMIN_PIN, null)
-
-        if (!isValidPinFormat(storedPin.orEmpty())) {
-            sharedPreferences.edit {
-                remove(KEY_ADMIN_PIN)
-            }
-            isAdminAuthenticated = false
-            return false
-        }
-
-        return true
+        return !storedPin.isNullOrEmpty()
     }
 
     /**
-     * Menyimpan PIN Admin baru.
-     * PIN wajib tepat 6 digit angka.
+     * Mengembalikan panjang PIN yang tersimpan.
+     */
+    fun getStoredPinLength(): Int {
+        val storedPin = sharedPreferences.getString(KEY_ADMIN_PIN, null)
+        return storedPin?.length ?: 4
+    }
+
+    /**
+     * Menyimpan PIN Admin baru (harus 4-6 digit angka).
+     * @param pin PIN baru yang akan disimpan.
+     * @return Boolean true jika PIN valid (4-6 digit angka) dan berhasil disimpan.
      */
     fun savePin(pin: String): Boolean {
         if (!isValidPinFormat(pin)) {
             return false
         }
-
         sharedPreferences.edit {
             putString(KEY_ADMIN_PIN, pin)
         }
-
         return true
     }
 
     /**
-     * Memverifikasi PIN Admin.
+     * Memverifikasi PIN input tanpa mengubah status sesi menjadi Admin.
+     */
+    fun verifyPinWithoutAdminElevation(inputPin: String): Boolean {
+        val storedPin = sharedPreferences.getString(KEY_ADMIN_PIN, null) ?: return false
+        return storedPin == inputPin
+    }
+
+    /**
+     * Memverifikasi PIN input dengan PIN Admin yang tersimpan.
+     * @param inputPin PIN yang dimasukkan pengguna.
+     * @return Boolean true jika PIN cocok.
      */
     fun verifyPin(inputPin: String): Boolean {
-        if (!isValidPinFormat(inputPin)) {
-            return false
-        }
-
-        val storedPin = sharedPreferences.getString(KEY_ADMIN_PIN, null)
-            ?: return false
-
-        if (!isValidPinFormat(storedPin)) {
-            return false
-        }
-
+        val storedPin = sharedPreferences.getString(KEY_ADMIN_PIN, null) ?: return false
         val isCorrect = storedPin == inputPin
-
         if (isCorrect) {
             isAdminAuthenticated = true
         }
-
         return isCorrect
     }
 
     /**
-     * Login Admin menggunakan PIN.
+     * Mencoba login sebagai Admin dengan memasukkan PIN.
      */
     fun loginAdmin(inputPin: String): Boolean {
         return verifyPin(inputPin)
     }
 
     /**
-     * Logout Admin.
+     * Mengembalikan status sesi kembali ke Mode Kasir.
      */
     fun logoutAdmin() {
         isAdminAuthenticated = false
     }
 
     /**
-     * Mengecek status sesi Admin.
+     * Mengecek apakah sesi pengguna saat ini berada dalam Mode Admin yang terautentikasi.
+     * Secara default bernilai false (Mode Kasir).
      */
     fun isAdminSessionActive(): Boolean {
         return isAdminAuthenticated
     }
 
     /**
-     * Menghapus PIN Admin.
+     * Menghapus PIN tersimpan (misalnya untuk reset akun/debug).
      */
     fun clearPin() {
         sharedPreferences.edit {
             remove(KEY_ADMIN_PIN)
         }
-
         isAdminAuthenticated = false
     }
 
     /**
-     * Validasi PIN: tepat 6 digit angka.
+     * Validasi format PIN: harus 4 sampai 6 digit angka.
      */
     private fun isValidPinFormat(pin: String): Boolean {
-        return pin.length == PIN_LENGTH &&
-                pin.all { it in '0'..'9' }
+        return (pin.length in 4..6) && pin.all { it.isDigit() }
     }
 
     companion object {
         private const val PREFS_FILENAME = "posanof_secure_prefs"
         private const val KEY_ADMIN_PIN = "key_admin_pin"
-        private const val PIN_LENGTH = 6
 
         @Volatile
         private var INSTANCE: AuthManager? = null
