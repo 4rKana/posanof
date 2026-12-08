@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -112,6 +113,14 @@ fun CartRoute(
     val customerName by viewModel.customerName.collectAsState()
     val customerPhone by viewModel.customerPhone.collectAsState()
     val checkoutResult by viewModel.checkoutResult.collectAsState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (viewModel.checkoutResult.value is CheckoutResult.Success) {
+                viewModel.resetCheckoutResult()
+            }
+        }
+    }
 
     // Setelah checkout sukses, ViewModel mengosongkan keranjang, uang, dan data pelanggan.
     // Jadi datanya dicatat dulu sesaat sebelum checkout untuk layar sukses dan struk.
