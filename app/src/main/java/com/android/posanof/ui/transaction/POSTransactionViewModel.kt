@@ -202,6 +202,10 @@ class POSTransactionViewModel(
      * Menambahkan produk ke keranjang belanja atau menambah quantity jika produk sudah ada.
      */
     fun addToCart(product: ProductEntity) {
+        if (_checkoutResult.value is CheckoutResult.Success) {
+            resetCheckoutResult()
+        }
+
         val currentList = _cartItems.value.toMutableList()
         val index = currentList.indexOfFirst { it.product.id == product.id }
 
