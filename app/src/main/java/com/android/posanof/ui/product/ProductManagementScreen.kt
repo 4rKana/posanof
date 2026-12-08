@@ -32,7 +32,6 @@ import com.android.posanof.data.local.entity.ProductEntity
 import com.android.posanof.data.repository.ProductRepository
 import com.android.posanof.ui.components.*
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 import com.android.posanof.data.local.SettingsManager
 
@@ -52,6 +51,7 @@ fun ProductManagementScreen(
     var showSearchScanner by remember { mutableStateOf(false) }
     var selectedProductForEdit by remember { mutableStateOf<ProductEntity?>(null) }
     var productToDelete by remember { mutableStateOf<ProductEntity?>(null) }
+    var deleteErrorMessage by remember { mutableStateOf<String?>(null) }
 
     val filteredProducts = remember(searchQuery, allProducts) {
         if (searchQuery.isBlank()) {
@@ -63,7 +63,7 @@ fun ProductManagementScreen(
             }
         }
     }
-    
+
     if (showSearchScanner) {
         BarcodeScannerOverlay(
             onBarcodeScanned = { barcode ->
@@ -85,16 +85,24 @@ fun ProductManagementScreen(
                             price = price,
                             stock = stock,
                             minStock = minStock,
-                            barcode = if (barcode.isBlank()) null else barcode,
+                            barcode = barcode.ifBlank {null},
                             category = category
                         )
                         val result = productRepository.insertProduct(newProduct)
                         result.fold(
                             onSuccess = {
-                                Toast.makeText(context, "Produk '$name' berhasil ditambahkan", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    "Produk '$name' berhasil ditambahkan",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             onFailure = { err ->
-                                Toast.makeText(context, "Gagal menambah produk: ${err.message}", Toast.LENGTH_LONG).show()
+                                Toast.makeText(
+                                    context,
+                                    "Gagal menambah produk: ${err.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         )
                     } else {
@@ -109,10 +117,18 @@ fun ProductManagementScreen(
                         val result = productRepository.updateProduct(updatedProduct)
                         result.fold(
                             onSuccess = {
-                                Toast.makeText(context, "Produk '$name' berhasil diperbarui", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    "Produk '$name' berhasil diperbarui",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             onFailure = { err ->
-                                Toast.makeText(context, "Gagal memperbarui produk: ${err.message}", Toast.LENGTH_LONG).show()
+                                Toast.makeText(
+                                    context,
+                                    "Gagal memperbarui produk: ${err.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         )
                     }
@@ -166,7 +182,12 @@ fun ProductManagementScreen(
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Search, null, tint = PosMuted, modifier = Modifier.size(20.dp))
+                    Icon(
+                        Icons.Default.Search,
+                        null,
+                        tint = PosMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Spacer(Modifier.width(10.dp))
                     BasicTextField(
                         value = searchQuery,
@@ -178,7 +199,11 @@ fun ProductManagementScreen(
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (searchQuery.isEmpty()) {
-                                    Text("Cari produk atau barcode", color = PosMuted, fontSize = 14.sp)
+                                    Text(
+                                        "Cari produk atau barcode",
+                                        color = PosMuted,
+                                        fontSize = 14.sp
+                                    )
                                 }
                                 inner()
                             }
@@ -207,7 +232,7 @@ fun ProductManagementScreen(
                     Icon(Icons.Default.QrCodeScanner, "Scan barcode", tint = Color.White)
                 }
             }
-            
+
             // List
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -224,7 +249,7 @@ fun ProductManagementScreen(
                     )
                 }
             }
-            
+
             Box(Modifier.padding(16.dp)) {
                 PosPrimaryButton(
                     text = "+ Tambah Produk",
@@ -236,7 +261,7 @@ fun ProductManagementScreen(
             }
         }
     }
-    
+
     // Modal Konfirmasi Delete
     productToDelete?.let { product ->
         AlertDialog(
@@ -250,16 +275,18 @@ fun ProductManagementScreen(
                             val result = productRepository.deleteProduct(product)
                             result.fold(
                                 onSuccess = {
-                                    Toast.makeText(context, "Produk terhapus", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Produk terhapus", Toast.LENGTH_SHORT)
+                                        .show()
                                     showAddEditDialog = false
+                                    selectedProductForEdit = null
                                 },
                                 onFailure = { err ->
-                                    val msg = if (err is android.database.sqlite.SQLiteConstraintException) {
-                                        "Produk '${product.name}' tidak dapat dihapus karena sudah memiliki riwayat transaksi penjualan."
-                                    } else {
-                                        "Gagal menghapus produk: ${err.message}"
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    deleteErrorMessage =
+                                        if (err is android.database.sqlite.SQLiteConstraintException) {
+                                            "Produk '${product.name}' tidak dapat dihapus karena sudah memiliki riwayat transaksi penjualan.\n\nData produk tetap dipertahankan agar riwayat dan laporan penjualan tetap konsisten."
+                                        } else {
+                                            "Gagal menghapus produk: ${err.message ?: "Terjadi kesalahan yang tidak diketahui."}"
+                                        }
                                 }
                             )
                             productToDelete = null
@@ -272,6 +299,33 @@ fun ProductManagementScreen(
             dismissButton = {
                 TextButton(onClick = { productToDelete = null }) {
                     Text("Batal", color = PosMuted)
+                }
+            }
+        )
+    }
+
+
+    // Modal Peringatan Gagal Hapus Produk (Issue #9)
+    deleteErrorMessage?.let { errorMessage ->
+        AlertDialog(
+            onDismissRequest = { deleteErrorMessage = null },
+            title = {
+                Text(
+                    text = "Tidak Dapat Menghapus Produk",
+                    fontWeight = FontWeight.Bold,
+                    color = PosInk
+                )
+            },
+            text = {
+                Text(
+                    text = errorMessage,
+                    color = PosInk,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { deleteErrorMessage = null }) {
+                    Text("Mengerti", color = PosPrimary, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
