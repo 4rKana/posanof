@@ -84,12 +84,12 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun seedDemoProducts(repository: ProductRepository) {
         val demoProducts = listOf(
-            ProductEntity(name = "Kopi Hitam Tubruk 100g", price = 12000.0, stock = 50, barcode = "89910010001", minStock = 5),
-            ProductEntity(name = "Beras Premium 5kg", price = 75000.0, stock = 20, barcode = "89910010002", minStock = 3),
-            ProductEntity(name = "Minyak Goreng 1L", price = 18000.0, stock = 30, barcode = "89910010003", minStock = 5),
-            ProductEntity(name = "Gula Pasir 1kg", price = 16000.0, stock = 40, barcode = "89910010004", minStock = 5),
-            ProductEntity(name = "Mie Instan Goreng", price = 3500.0, stock = 100, barcode = "89910010005", minStock = 10),
-            ProductEntity(name = "Sabun Mandi Batang 80g", price = 4500.0, stock = 60, barcode = "89910010006", minStock = 10)
+            ProductEntity(name = "Kopi Hitam Tubruk 100g", price = 12000.0, stock = 50, barcode = "89910010001", minStock = 5, category = "Minuman"),
+            ProductEntity(name = "Beras Premium 5kg", price = 75000.0, stock = 20, barcode = "89910010002", minStock = 3, category = "Sembako"),
+            ProductEntity(name = "Minyak Goreng 1L", price = 18000.0, stock = 30, barcode = "89910010003", minStock = 5, category = "Sembako"),
+            ProductEntity(name = "Gula Pasir 1kg", price = 16000.0, stock = 40, barcode = "89910010004", minStock = 5, category = "Sembako"),
+            ProductEntity(name = "Mie Instan Goreng", price = 3500.0, stock = 100, barcode = "89910010005", minStock = 10, category = "Makanan"),
+            ProductEntity(name = "Sabun Mandi Batang 80g", price = 4500.0, stock = 60, barcode = "89910010006", minStock = 10, category = "Lainnya")
         )
         demoProducts.forEach { repository.insertProduct(it) }
     }
