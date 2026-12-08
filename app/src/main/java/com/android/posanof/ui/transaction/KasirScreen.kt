@@ -256,13 +256,13 @@ private fun ProductCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(30.dp),
+                        .height(36.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(36.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.White)
                             .border(1.dp, PosBorder, RoundedCornerShape(8.dp))
@@ -278,14 +278,15 @@ private fun ProductCard(
                     }
                     Text(
                         text = "$cartQty",
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = PosInk,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false))
                     )
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(36.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (canAddMore) PosPrimary else PosPrimary.copy(alpha = 0.4f))
                             .clickable(enabled = canAddMore, onClick = onAdd),
@@ -304,7 +305,7 @@ private fun ProductCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(30.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (isAvailable) PosSoft else PosBorder)
                         .clickable(enabled = isAvailable, onClick = onAdd),
@@ -314,7 +315,11 @@ private fun ProductCard(
                         text = if (isAvailable) "+ Tambah" else "Stok Habis",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isAvailable) PosPrimary else PosMuted
+                        color = if (isAvailable) PosPrimary else PosMuted,
+                        maxLines = 1,
+                        style = TextStyle(
+                            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+                        )
                     )
                 }
             }
