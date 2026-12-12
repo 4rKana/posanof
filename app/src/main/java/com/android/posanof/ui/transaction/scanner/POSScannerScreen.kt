@@ -22,7 +22,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,22 +63,17 @@ import com.android.posanof.ui.components.PosSoft
 import com.android.posanof.ui.components.PosTopBar
 import com.android.posanof.ui.components.toRupiah
 import com.android.posanof.ui.transaction.POSTransactionViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val ScanBackground = Color(0xFF161D1B)
 private val ScanAccent = Color(0xFF5EEAD4)
-
-/** Barcode yang sama dalam rentang ini dianggap satu kali scan (mencegah tambah ganda). */
-private const val SCAN_COOLDOWN_MS = 1500L
-
-private class ScanGate {
-    @Volatile var barcode: String = ""
-    @Volatile var lastSeenAt: Long = 0L
-}
+private const val SCAN_TIMEOUT_MS = 6000L
 
 /**
- * Layar Pindai Barcode (desain Figma layar 2).
- * Logika scan, izin kamera, dan pencarian manual tetap sama seperti sebelumnya.
+ * Layar Pindai Barcode di Kasir.
+ * Live preview kamera tetap aktif, namun penambahan ke keranjang hanya terjadi
+ * ketika tombol "Scan" ditekan dan memproses tepat 1 produk per penekanan.
  */
 @Composable
 fun POSScannerScreen(
@@ -86,11 +85,12 @@ fun POSScannerScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val scanGate = remember { ScanGate() }
 
     var showManualDialog by remember { mutableStateOf(false) }
     var unresolvedBarcode by remember { mutableStateOf<String?>(null) }
     var detectedProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var isScanning by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
 
     // --- State Runtime Permission Kamera ---
     var hasCameraPermission by remember {
@@ -117,6 +117,24 @@ fun POSScannerScreen(
         }
     }
 
+    // Hentikan mode scan aktif jika dialog pencarian manual terbuka
+    LaunchedEffect(showManualDialog) {
+        if (showManualDialog) {
+            isScanning = false
+        }
+    }
+
+    // Timeout agar tombol Scan tidak menggantung selamanya jika tidak ada barcode terbaca
+    LaunchedEffect(isScanning, showManualDialog) {
+        if (isScanning && !showManualDialog) {
+            delay(SCAN_TIMEOUT_MS)
+            if (isScanning && !showManualDialog) {
+                isScanning = false
+                statusMessage = "Barcode belum terbaca. Arahkan kamera lalu tekan Scan lagi."
+            }
+        }
+    }
+
     val allProducts by productRepository.getAllProducts().collectAsState(initial = emptyList())
 
     Column(modifier.fillMaxSize().background(ScanBackground)) {
@@ -133,35 +151,66 @@ fun POSScannerScreen(
                 CameraScannerView(
                     modifier = Modifier.fillMaxSize(),
                     showFrame = false,
+                    isScanRequested = isScanning && !showManualDialog,
+                    isPaused = showManualDialog,
                     onBarcodeScanned = { scannedBarcode ->
-                        val now = System.currentTimeMillis()
-                        val sameAsLast = scannedBarcode == scanGate.barcode &&
-                                now - scanGate.lastSeenAt < SCAN_COOLDOWN_MS
-                        scanGate.barcode = scannedBarcode
-                        scanGate.lastSeenAt = now
-                        if (sameAsLast) return@CameraScannerView
+                        if (showManualDialog || !isScanning) return@CameraScannerView
+                        isScanning = false
 
                         coroutineScope.launch {
+                            if (showManualDialog) return@launch
                             val product = productRepository.findProductByBarcode(scannedBarcode)
+                            if (showManualDialog) return@launch
+
                             if (product != null) {
                                 viewModel.addToCart(product)
                                 detectedProduct = product
+                                statusMessage = "Ditambahkan ke keranjang (+1)"
                             } else {
-                                // Barcode tidak terdaftar -> tampilkan pencarian manual
+                                statusMessage = "Barcode $scannedBarcode belum terdaftar"
                                 unresolvedBarcode = scannedBarcode
                                 showManualDialog = true
                             }
                         }
                     }
                 )
+
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    ScanFrame()
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "Arahkan kamera ke barcode produk",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp
-                    )
+                    ScanFrame(isScanning = isScanning)
+                    Spacer(Modifier.height(14.dp))
+
+                    if (isScanning) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ScanAccent
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Sedang memindai barcode...",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Arahkan kamera ke barcode, lalu tekan tombol Scan",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+                    }
                 }
             } else {
                 Column(
@@ -193,10 +242,18 @@ fun POSScannerScreen(
             }
         }
 
-        // ---- Panel hasil scan ----
+        // ---- Panel hasil & tombol Scan ----
         ScanResultPanel(
             product = detectedProduct,
+            statusMessage = statusMessage,
+            isScanning = isScanning,
+            canScan = hasCameraPermission && !showManualDialog,
+            onTriggerScan = {
+                statusMessage = null
+                isScanning = true
+            },
             onManualSearch = {
+                isScanning = false
                 unresolvedBarcode = null
                 showManualDialog = true
             },
@@ -212,6 +269,7 @@ fun POSScannerScreen(
             onProductSelected = { selectedProduct ->
                 viewModel.addToCart(selectedProduct)
                 detectedProduct = selectedProduct
+                statusMessage = "Ditambahkan ke keranjang (+1)"
                 showManualDialog = false
                 unresolvedBarcode = null
             },
@@ -226,6 +284,10 @@ fun POSScannerScreen(
 @Composable
 private fun ScanResultPanel(
     product: ProductEntity?,
+    statusMessage: String?,
+    isScanning: Boolean,
+    canScan: Boolean,
+    onTriggerScan: () -> Unit,
     onManualSearch: () -> Unit,
     onViewCart: () -> Unit
 ) {
@@ -241,12 +303,46 @@ private fun ScanResultPanel(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(Modifier.width(36.dp).height(4.dp).background(PosBorder, CircleShape))
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+
+            // Tombol utama pemicu Scan (1x tekan = 1x scan / +1 qty)
+            Button(
+                onClick = onTriggerScan,
+                enabled = canScan && !isScanning,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PosPrimary,
+                    contentColor = Color.White
+                )
+            ) {
+                if (isScanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Memindai...", fontWeight = FontWeight.SemiBold)
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             if (product != null) {
                 Column(Modifier.fillMaxWidth()) {
                     PosBadge("Terdeteksi")
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             product.name,
@@ -265,18 +361,18 @@ private fun ScanResultPanel(
                     if (!product.barcode.isNullOrBlank()) {
                         Text("Barcode ${product.barcode}", fontSize = 11.sp, color = PosMuted)
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .background(PosSoft.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                            .padding(12.dp),
+                            .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.CheckCircle, null, tint = PosPrimary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Ditambahkan ke keranjang",
+                            statusMessage ?: "Ditambahkan ke keranjang",
                             color = PosPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
@@ -284,10 +380,15 @@ private fun ScanResultPanel(
                     }
                 }
             } else {
-                Text("Belum ada barcode terdeteksi", color = PosMuted, fontSize = 13.sp)
+                Text(
+                    statusMessage ?: "Belum ada barcode terdeteksi",
+                    color = PosMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PosOutlineButton("Cari manual", onManualSearch, Modifier.weight(1f))
                 PosPrimaryButton("Lihat Keranjang", onViewCart, Modifier.weight(1f))
@@ -298,13 +399,14 @@ private fun ScanResultPanel(
 
 /** Bingkai sudut hijau + garis scan di tengah, sesuai Figma. */
 @Composable
-private fun ScanFrame() {
+private fun ScanFrame(isScanning: Boolean = false) {
+    val frameColor = if (isScanning) ScanAccent else ScanAccent.copy(alpha = 0.75f)
     Canvas(Modifier.size(230.dp)) {
-        val stroke = 4.dp.toPx()
+        val stroke = if (isScanning) 5.dp.toPx() else 4.dp.toPx()
         val len = 38.dp.toPx()
         val w = size.width
         val h = size.height
-        fun line(a: Offset, b: Offset) = drawLine(ScanAccent, a, b, stroke, StrokeCap.Round)
+        fun line(a: Offset, b: Offset) = drawLine(frameColor, a, b, stroke, StrokeCap.Round)
 
         // kiri-atas
         line(Offset(0f, 0f), Offset(len, 0f)); line(Offset(0f, 0f), Offset(0f, len))
@@ -315,6 +417,6 @@ private fun ScanFrame() {
         // kanan-bawah
         line(Offset(w, h), Offset(w - len, h)); line(Offset(w, h), Offset(w, h - len))
         // garis scan
-        drawLine(ScanAccent, Offset(20.dp.toPx(), h / 2), Offset(w - 20.dp.toPx(), h / 2), 2.dp.toPx())
+        drawLine(frameColor, Offset(20.dp.toPx(), h / 2), Offset(w - 20.dp.toPx(), h / 2), 2.dp.toPx())
     }
 }
