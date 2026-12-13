@@ -1,20 +1,23 @@
-
 package com.android.posanof.scanner
 
 import android.annotation.SuppressLint
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.atomic.AtomicBoolean
 
+private const val REQUIRED_CONSECUTIVE_MATCHES = 2
+
 /**
- * Analyzer CameraX menggunakan Google ML Kit untuk membaca barcode.
+ * Analyzer CameraX menggunakan Google ML Kit untuk membaca barcode secara on-demand.
  *
- * Mencegah pemrosesan frame secara bersamaan, mengurangi scan berulang,
- * dan memilih barcode dengan area deteksi terbesar.
+ * - Hanya memproses saat [isScanRequested] == true dan [isPaused] == false.
+ * - Mensyaratkan nilai barcode terbaca konsisten pada beberapa frame berturut-turut
+ *   untuk mengurangi false positive akibat partial read / blur sesaat.
+ * - Memilih barcode dengan area bounding box terbesar.
  */
 class BarcodeScannerAnalyzer(
     private val onBarcodeDetected: (String) -> Unit
@@ -23,8 +26,27 @@ class BarcodeScannerAnalyzer(
     private val isProcessing = AtomicBoolean(false)
     private val isClosed = AtomicBoolean(false)
 
-    private var lastDetectedBarcode: String? = null
-    private var consecutiveEmptyFrames = 0
+    private var candidateBarcode: String? = null
+    private var consecutiveMatches = 0
+
+    @Volatile
+    var isScanRequested: Boolean = false
+        set(value) {
+            field = value
+            if (!value) {
+                resetCandidate()
+            }
+        }
+
+    @Volatile
+    var isPaused: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                isScanRequested = false
+                resetCandidate()
+            }
+        }
 
     private val options = BarcodeScannerOptions.Builder()
         .setBarcodeFormats(
@@ -40,9 +62,14 @@ class BarcodeScannerAnalyzer(
 
     private val scanner = BarcodeScanning.getClient(options)
 
+    private fun resetCandidate() {
+        candidateBarcode = null
+        consecutiveMatches = 0
+    }
+
     @SuppressLint("UnsafeOptInUsageError")
     override fun analyze(imageProxy: ImageProxy) {
-        if (isClosed.get()) {
+        if (isClosed.get() || isPaused || !isScanRequested) {
             imageProxy.close()
             return
         }
@@ -68,7 +95,8 @@ class BarcodeScannerAnalyzer(
 
             scanner.process(inputImage)
                 .addOnSuccessListener { barcodes ->
-                    if (isClosed.get()) {
+                    if (isClosed.get() || isPaused || !isScanRequested) {
+                        resetCandidate()
                         return@addOnSuccessListener
                     }
 
@@ -77,7 +105,6 @@ class BarcodeScannerAnalyzer(
                         .filter { !it.rawValue.isNullOrBlank() }
                         .maxByOrNull { barcode ->
                             val box = barcode.boundingBox
-
                             if (box == null) {
                                 0L
                             } else {
@@ -85,36 +112,33 @@ class BarcodeScannerAnalyzer(
                             }
                         }
 
-                    val barcodeValue = detectedBarcode?.rawValue
+                    val barcodeValue = detectedBarcode?.rawValue?.trim()
 
-                    if (barcodeValue == null) {
-                        consecutiveEmptyFrames++
+                    if (barcodeValue.isNullOrEmpty()) {
+                        resetCandidate()
+                        return@addOnSuccessListener
+                    }
 
-                        // Reset hanya setelah lima frame berhasil diproses
-                        // tanpa barcode yang dapat dibaca.
-                        if (consecutiveEmptyFrames >= 5) {
-                            lastDetectedBarcode = null
-                        }
+                    if (barcodeValue == candidateBarcode) {
+                        consecutiveMatches++
                     } else {
-                        consecutiveEmptyFrames = 0
+                        candidateBarcode = barcodeValue
+                        consecutiveMatches = 1
+                    }
 
-                        // Barcode yang sama tidak dikirim berulang kali
-                        // selama masih terdeteksi.
-                        if (barcodeValue != lastDetectedBarcode) {
-                            lastDetectedBarcode = barcodeValue
+                    if (consecutiveMatches >= REQUIRED_CONSECUTIVE_MATCHES) {
+                        isScanRequested = false
+                        resetCandidate()
 
-                            try {
-                                onBarcodeDetected(barcodeValue)
-                            } catch (exception: Exception) {
-                                // Cegah error callback menghentikan analyzer.
-                                exception.printStackTrace()
-                            }
+                        try {
+                            onBarcodeDetected(barcodeValue)
+                        } catch (exception: Exception) {
+                            exception.printStackTrace()
                         }
                     }
                 }
                 .addOnFailureListener { exception ->
-                    // Kegagalan satu frame tidak langsung mereset
-                    // barcode terakhir yang terdeteksi.
+                    resetCandidate()
                     exception.printStackTrace()
                 }
                 .addOnCompleteListener {
@@ -122,6 +146,7 @@ class BarcodeScannerAnalyzer(
                     isProcessing.set(false)
                 }
         } catch (exception: Exception) {
+            resetCandidate()
             imageProxy.close()
             isProcessing.set(false)
             exception.printStackTrace()
@@ -129,6 +154,8 @@ class BarcodeScannerAnalyzer(
     }
 
     fun close() {
+        isScanRequested = false
+        resetCandidate()
         if (isClosed.compareAndSet(false, true)) {
             scanner.close()
         }
